@@ -8,6 +8,7 @@ import {
   formatEuro,
   moneyText,
 } from './creditsPageModel.mjs'
+import { documentKey } from '../lib/laboratory/documentKey.mjs'
 
 function Field({ label, name, form, setForm, ...props }) {
   return (
@@ -84,7 +85,7 @@ export function CreditDialog({ action, onClose, onSaved }) {
         })
       else if (mode === 'payment') {
         const amount = decimalInput(form.amount)
-        submission.current ||= crypto.randomUUID()
+        submission.current ||= documentKey()
         const payment = {
           payment_date: form.date,
           note: form.note,
