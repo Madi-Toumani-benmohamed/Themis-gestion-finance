@@ -611,6 +611,68 @@ async function main() {
       0,
     )
     await page.keyboard.press('Escape')
+    // Vraie origine non sécurisée (VM/LAN IP) : randomUUID réellement absent,
+    // assets servis par le serveur UI, API synthétique. La déclaration de
+    // paiement doit rester possible via le repli getRandomValues (UUIDv4).
+    let httpKey = null
+    await context.route('http://themis.invalid/**', async (route) => {
+      const req = route.request(),
+        url = new URL(req.url()),
+        path = url.pathname,
+        method = req.method()
+      if (!path.startsWith('/api/')) {
+        const response = await context.request.get(base + path + url.search)
+        return route.fulfill({ response })
+      }
+      let data = {}
+      if (path === '/api/auth/status') data = { setup_required: false }
+      else if (path === '/api/auth/me')
+        data = { id: 1, username: 'CREDITS HTTP TEST', role: 'user' }
+      else if (path === '/api/health') data = { ai_enabled: false }
+      else if (path === '/api/summary')
+        data = { monthly: [], by_category: [], uncategorized: 0 }
+      else if (path === '/api/obligations') data = report()
+      else if (path === '/api/credits' && method === 'GET')
+        data = [credit, unknown]
+      else if (path === '/api/taxes' && method === 'GET') data = [tax]
+      else if (path === '/api/taxes/1' && method === 'PATCH')
+        httpKey = req.postDataJSON().idempotency_key
+      await route.fulfill({ json: data })
+    })
+    const httpPage = await context.newPage()
+    const httpErrors = []
+    httpPage.on('pageerror', (e) => httpErrors.push(e.message))
+    httpPage.on('dialog', (d) => d.accept())
+    await httpPage.goto('http://themis.invalid/')
+    assert.deepEqual(
+      await httpPage.evaluate(() => ({
+        secure: isSecureContext,
+        uuid: typeof crypto.randomUUID,
+        random: typeof crypto.getRandomValues,
+      })),
+      { secure: false, uuid: 'undefined', random: 'function' },
+    )
+    await httpPage.getByRole('tab', { name: 'Crédits & taxes', exact: true }).click()
+    await httpPage
+      .locator('.credits-page')
+      .getByRole('heading', { name: 'Mes engagements' })
+      .waitFor()
+    await httpPage
+      .getByRole('button', {
+        name: 'Déclarer un paiement pour IMPOT MODIFIE TEST',
+        exact: true,
+      })
+      .click()
+    const httpDialog = httpPage.getByRole('dialog')
+    await httpDialog.getByLabel('Montant du paiement (€)', { exact: true }).fill('20')
+    await httpDialog.getByRole('button', { name: 'Enregistrer', exact: true }).click()
+    await httpDialog.waitFor({ state: 'hidden' })
+    assert.match(
+      httpKey,
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    )
+    assert.deepEqual(httpErrors, [])
+    await httpPage.close()
     // Loading, read error, retry and empty state stay distinct.
     failure = '/api/obligations'
     await reload()
@@ -633,7 +695,7 @@ async function main() {
     assert.match(await root.locator('.obligations-banner').innerText(), /0,00/)
     assert.deepEqual(errors, [])
     console.log(
-      'Crédits navigateur : parcours, erreurs, paiements, historique, clavier, cinq largeurs et Axe OK',
+      'Crédits navigateur : parcours, erreurs, paiements, historique, clavier, cinq largeurs, Axe et paiement sans randomUUID (origine HTTP) OK',
     )
   } finally {
     await browser.close()

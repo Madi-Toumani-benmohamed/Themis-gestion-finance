@@ -662,6 +662,7 @@ Réutilise `period.go` (`getPeriodInfo`, `comparePeriod`) :
 
 - `frontend/src/pages/Credits.jsx` conserve bandeau/cartes/tableau, avec rapport unique, statut déclaré/inconnu, formulaires contextuels et archives à la demande.
 - `frontend/src/components/CreditDialogs.jsx` : édition, paiement partiel, clôture/réouverture, retrait conservateur, historique paginé et archives ; fenêtres natives et focus clavier.
+- La clé d’idempotence des paiements déclarés utilise `lib/laboratory/documentKey.mjs` (UUIDv4 via `randomUUID`, sinon `getRandomValues`) : une origine HTTP non sécurisée (VM/LAN IP) ne bloque plus la validation d’un paiement. `tests/credits.browser.cjs` retire `crypto.randomUUID` et vérifie le chemin de repli.
 - `frontend/src/components/creditsPageModel.mjs` : validation et formatage exacts, tris, statuts backend. Aucun agrégat financier de remplacement en frontend.
 - `backend/internal/api/engagement_money.go`, `engagement_models.go` : invariants et vue financière partagés. Échéancier calendaire distinct des paiements déclarés ; historique manquant = solde inconnu.
 - `engagement_report.go` : instantané PostgreSQL REPEATABLE READ. `engagement_credits.go`, `engagement_payments.go`, `engagement_taxes.go`, `engagement_history.go` : propriétaire, verrou, mutation/historique atomiques, idempotence et pagination.
