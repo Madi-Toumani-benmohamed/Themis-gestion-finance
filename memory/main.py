@@ -49,6 +49,15 @@ PORT = int(os.getenv("KG_SERVICE_PORT", "8100"))
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("knowledge-graph")
 
+
+def _current_ollama_config():
+    """Lit la config Ollama actuelle depuis l'environnement (pour hot-reload)."""
+    return {
+        "url": os.getenv("OLLAMA_URL", "http://ollama:11434/v1"),
+        "model": os.getenv("OLLAMA_MODEL", "qwen2.5:14b"),
+        "embed_model": os.getenv("OLLAMA_EMBED_MODEL", "nomic-embed-text"),
+    }
+
 # ────────────────────────── Models ──────────────────────────
 
 class OwnedInput(BaseModel):
@@ -81,32 +90,34 @@ class KGStatus(BaseModel):
 graphiti: Optional[Graphiti] = None
 _start_time: Optional[datetime] = None
 _init_lock = asyncio.Lock()
+_reload_lock = asyncio.Lock()  # distinct lock pour le reload à chaud
 
 
-def _build_clients():
+def _build_clients(cfg: dict):
+    """Construit les clients LLM/embedder depuis un dict de config (pour hot-reload)."""
     llm_config = LLMConfig(
         api_key="ollama",
-        model=OLLAMA_MODEL,
-        small_model=OLLAMA_MODEL,
-        base_url=OLLAMA_URL,
+        model=cfg["model"],
+        small_model=cfg["model"],
+        base_url=cfg["url"],
         temperature=0.1,
         max_tokens=16384,
     )
     embedder = OpenAIEmbedder(config=OpenAIEmbedderConfig(
         api_key="ollama",
-        embedding_model=OLLAMA_EMBED_MODEL,
+        embedding_model=cfg["embed_model"],
         embedding_dim=768,
-        base_url=OLLAMA_URL,
+        base_url=cfg["url"],
     ))
     llm_client = OpenAIGenericClient(config=llm_config)
     reranker = OpenAIRerankerClient(config=llm_config)
     return llm_client, embedder, reranker
 
 
-def init_graphiti() -> Graphiti:
+def init_graphiti(cfg: dict) -> Graphiti:
     from graphiti_core.driver.falkordb_driver import FalkorDriver
     driver = FalkorDriver(host=FALKORDB_HOST, port=FALKORDB_PORT)
-    llm, embedder, reranker = _build_clients()
+    llm, embedder, reranker = _build_clients(cfg)
     g = Graphiti(graph_driver=driver, llm_client=llm, embedder=embedder, cross_encoder=reranker)
     return g
 
@@ -118,8 +129,9 @@ async def _ensure_init():
     async with _init_lock:
         if graphiti is not None:
             return
-        log.info("initialisation KG (%s)", OLLAMA_MODEL)
-        candidate = init_graphiti()
+        cfg = _current_ollama_config()
+        log.info("initialisation KG (model=%s, embed=%s)", cfg["model"], cfg["embed_model"])
+        candidate = init_graphiti(cfg)
         try:
             await asyncio.wait_for(candidate.build_indices_and_constraints(), timeout=15)
         except Exception as exc:
@@ -129,6 +141,39 @@ async def _ensure_init():
         graphiti = candidate
         _start_time = datetime.now(timezone.utc)
         log.info("KG prêt")
+
+
+async def reload_models() -> dict:
+    """Recharge les modèles LLM/embedding à chaud. Retourne la nouvelle config."""
+    global graphiti, _start_time
+    async with _reload_lock:
+        cfg = _current_ollama_config()
+        log.info("rechargement modèles KG (model=%s, embed=%s)", cfg["model"], cfg["embed_model"])
+        
+        # Ferme l'ancien Graphiti si existant
+        old_graphiti = graphiti
+        graphiti = None
+        if old_graphiti is not None:
+            try:
+                await old_graphiti.close()
+            except Exception as e:
+                log.warning("erreur fermeture ancien KG: %s", e)
+        
+        # Réinitialise avec la nouvelle config
+        candidate = init_graphiti(cfg)
+        try:
+            await asyncio.wait_for(candidate.build_indices_and_constraints(), timeout=15)
+        except Exception as exc:
+            log.error("échec reload KG: %s", type(exc).__name__)
+            await candidate.close()
+            # Tente de restaurer l'ancien (best effort)
+            graphiti = old_graphiti
+            raise
+        
+        graphiti = candidate
+        _start_time = datetime.now(timezone.utc)
+        log.info("KG rechargé avec nouveaux modèles")
+        return cfg
 
 # ────────────────────────── FastAPI ──────────────────────────
 
@@ -146,7 +191,13 @@ async def startup():
 async def health():
     try:
         await _ensure_init()
-        return {"status": "ok"}
+        cfg = _current_ollama_config()
+        return {
+            "status": "ok",
+            "model": cfg["model"],
+            "embed_model": cfg["embed_model"],
+            "url": cfg["url"],
+        }
     except Exception as e:
         raise HTTPException(status_code=503, detail="Knowledge Graph indisponible")
 
@@ -223,6 +274,33 @@ async def kg_inspect(group_id: str):
 async def kg_status(group_id: str):
     inspected = await kg_inspect(group_id)
     return {"ok": True, "group_id": group_id, "node_count": inspected["node_count"], "edge_count": inspected["edge_count"]}
+
+
+class ReloadResponse(BaseModel):
+    model: str
+    embed_model: str
+    url: str
+    reloaded_at: str
+
+
+@app.post("/kg/reload", response_model=ReloadResponse)
+async def reload_kg_models():
+    """Recharge les modèles LLM et d'embedding à chaud depuis les variables d'environnement.
+    
+    Permet de changer OLLAMA_MODEL et OLLAMA_EMBED_MODEL sans redémarrer le conteneur.
+    Les nouvelles valeurs sont lues depuis l'environnement au moment de l'appel.
+    """
+    try:
+        cfg = await reload_models()
+        return ReloadResponse(
+            model=cfg["model"],
+            embed_model=cfg["embed_model"],
+            url=cfg["url"],
+            reloaded_at=datetime.now(timezone.utc).isoformat(),
+        )
+    except Exception as e:
+        log.error("reload error: %s", type(e).__name__)
+        raise HTTPException(status_code=500, detail=failure_detail(e))
 
 
 @app.post("/kg/clear/{group_id}")

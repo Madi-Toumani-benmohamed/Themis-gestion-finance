@@ -133,6 +133,7 @@ func (s *Server) Router() http.Handler {
 	mux.HandleFunc("GET /api/knowledge/overview", s.engagementAuthenticated(s.knowledgeOverview))
 	mux.HandleFunc("POST /api/knowledge/search", s.engagementAuthenticated(s.knowledgeSearch))
 	mux.HandleFunc("POST /api/knowledge/learn", s.engagementAuthenticated(s.knowledgeLearn))
+	mux.HandleFunc("POST /api/knowledge/reload", s.engagementAuthenticated(s.kgReload))
 
 	// Authentification
 	mux.HandleFunc("GET /api/auth/status", s.authStatus)
@@ -252,6 +253,27 @@ func (s *Server) kgHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+}
+
+func (s *Server) kgReload(w http.ResponseWriter, r *http.Request) {
+	client := s.getMemory()
+	if client == nil {
+		writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("service knowledge graph indisponible"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	cfg, err := client.ReloadModels(ctx)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"model":         cfg["model"],
+		"embed_model":   cfg["embed_model"],
+		"url":           cfg["url"],
+		"reloaded_at":   time.Now().UTC().Format(time.RFC3339),
+	})
 }
 
 // ---------- Relevés ----------

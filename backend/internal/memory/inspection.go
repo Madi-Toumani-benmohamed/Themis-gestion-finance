@@ -250,4 +250,15 @@ func (c *Client) Inspect(ctx context.Context, group string) (*Graph, error) {
 	}
 	return &out, nil
 }
+
+func (c *Client) ReloadModels(ctx context.Context) (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var out map[string]string
+	if e := c.request(ctx, http.MethodPost, "/kg/reload", nil, &out); e != nil {
+		return nil, e
+	}
+	return out, nil
+}
+
 func Group(owner int64) string { return fmt.Sprint(owner) }
